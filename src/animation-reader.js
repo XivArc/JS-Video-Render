@@ -14,6 +14,9 @@ function captureBindings() {
     META: typeof META !== 'undefined' ? META : undefined,
     config: typeof config !== 'undefined' ? config : undefined,
     CONFIG: typeof CONFIG !== 'undefined' ? CONFIG : undefined,
+    videoSpecs: typeof VIDEO_SPECS !== 'undefined' ? VIDEO_SPECS : typeof videoSpecs !== 'undefined' ? videoSpecs : undefined,
+    specs: typeof SPECS !== 'undefined' ? SPECS : typeof specs !== 'undefined' ? specs : undefined,
+    videoConfig: typeof VIDEO_CONFIG !== 'undefined' ? VIDEO_CONFIG : typeof videoConfig !== 'undefined' ? videoConfig : undefined,
     settings: typeof settings !== 'undefined' ? settings : undefined,
     SETTINGS: typeof SETTINGS !== 'undefined' ? SETTINGS : undefined,
     timing: typeof timing !== 'undefined' ? timing : undefined,
@@ -79,29 +82,32 @@ export function sourceHeaderMetadata(source) {
       add('duration', tuple[1]); add('width', tuple[3]); add('height', tuple[4]); add('fps', tuple[5]);
       continue;
     }
-    const target = /^(?:(?:native\s+)?(?:video\s+)?export\s+target|(?:native\s+)?render\s+target|animation\s+metadata)\s*:/i.test(line);
-    if (target || /^(?:resolution|dimensions|size)\s*:/i.test(line)) {
-      const match = line.match(/(?:^|[^\w.+-])(-?\d+(?:\.\d+)?)\s*[x×]\s*(-?\d+(?:\.\d+)?)(?![\d.])/i);
-      if (match) { add('width', match[1]); add('height', match[2]); }
-    }
-    if (target || /^(?:fps|frame\s*rate)\s*:/i.test(line)) {
-      const match = line.match(/(?:^|[^\w.+-])(-?\d+(?:\.\d+)?)\s*fps\b/i) ||
-        line.match(/^(?:fps|frame\s*rate)\s*:\s*(-?\d+(?:\.\d+)?)(?:\s|$)/i);
-      if (match) add('fps', match[1]);
-    }
-    const durationLabel = line.match(/^(?:(?:total|animation|loop|clip)\s+)?(?:duration|durasi)(?:\s*\((ms|milliseconds?|s|seconds?)\))?\s*[:=]\s*(.+)$/i);
-    if (durationLabel) {
-      const value = durationLabel[2].split(/[|;·(@,]/)[0].trim();
-      let seconds = parseSourceDuration(value, /^m/i.test(durationLabel[1] || ''));
-      if (!Number.isFinite(seconds)) {
-        const prefix = value.match(/^-?\d+(?:\.\d+)?\s*(?:milliseconds?|msecs?|ms|minutes?|mins?|m|seconds?|secs?|s|detik|menit)\b/i);
-        if (prefix) seconds = parseSourceDuration(prefix[0]);
+    const segments = line.includes('|') ? line.split('|').map(part => part.trim()).filter(Boolean) : [line];
+    for (const part of segments) {
+      const target = /^(?:(?:native\s+)?(?:video\s+)?export\s+target|(?:native\s+)?render\s+target|animation\s+metadata)\s*:/i.test(part);
+      if (target || /^(?:resolution|dimensions|size)\s*:/i.test(part)) {
+        const match = part.match(/(?:^|[^\w.+-])(-?\d+(?:\.\d+)?)\s*[x×]\s*(-?\d+(?:\.\d+)?)(?![\d.])/i);
+        if (match) { add('width', match[1]); add('height', match[2]); }
       }
-      if (Number.isFinite(seconds)) add('duration', seconds);
-      else if (/^-\d/.test(value)) add('duration', NaN);
-    } else if (target) {
-      const match = line.match(/(?:^|[^\w.+-])(-?\d+(?:\.\d+)?)\s*(milliseconds?|msecs?|ms|seconds?|secs?|s|detik)\b/i);
-      if (match) add('duration', parseSourceDuration(match[1] + match[2]));
+      if (target || /^(?:fps|frame\s*rate)\s*:/i.test(part)) {
+        const match = part.match(/(?:^|[^\w.+-])(-?\d+(?:\.\d+)?)\s*fps\b/i) ||
+          part.match(/^(?:fps|frame\s*rate)\s*:\s*(-?\d+(?:\.\d+)?)(?:\s|$)/i);
+        if (match) add('fps', match[1]);
+      }
+      const durationLabel = part.match(/^(?:(?:total|animation|loop|clip)\s+)?(?:duration|durasi)(?:\s*\((ms|milliseconds?|s|seconds?)\))?\s*[:=]\s*(.+)$/i);
+      if (durationLabel) {
+        const value = durationLabel[2].split(/[|;·(@,]/)[0].trim();
+        let seconds = parseSourceDuration(value, /^m/i.test(durationLabel[1] || ''));
+        if (!Number.isFinite(seconds)) {
+          const prefix = value.match(/^-?\d+(?:\.\d+)?\s*(?:milliseconds?|msecs?|ms|minutes?|mins?|m|seconds?|secs?|s|detik|menit)\b/i);
+          if (prefix) seconds = parseSourceDuration(prefix[0]);
+        }
+        if (Number.isFinite(seconds)) add('duration', seconds);
+        else if (/^-\d/.test(value)) add('duration', NaN);
+      } else if (target) {
+        const match = part.match(/(?:^|[^\w.+-])(-?\d+(?:\.\d+)?)\s*(milliseconds?|msecs?|ms|seconds?|secs?|s|detik)\b/i);
+        if (match) add('duration', parseSourceDuration(match[1] + match[2]));
+      }
     }
   }
   return values;
@@ -135,19 +141,25 @@ function resolveAnimation(imported, common, captured, metadataDefaults, header) 
     imported.meta, imported.metadata, common.exports?.meta, common.exports?.metadata,
     captured.meta, captured.metadata, captured.META,
     owner.exportSettings, fn.exportSettings, owner.config, imported.config,
-    captured.exportSettings, captured.EXPORT_SETTINGS, captured.config, captured.CONFIG,
+    captured.exportSettings, captured.EXPORT_SETTINGS, captured.videoSpecs, captured.specs,
+    captured.videoConfig, captured.config, captured.CONFIG,
     captured.settings, captured.SETTINGS, captured.timing, captured.TIMING, owner, fn, captured]
     .filter(isObject).flatMap(item => [item, item.timing].filter(isObject));
   const m = {}, defaulted = [], recovered = [], inferred = [];
   for (const key of ['id', 'title', 'targetVideoBitrate', ...fields]) {
-    const aliases = key === 'fps' ? ['fps', 'frameRate'] : key === 'duration' ?
-      ['duration', 'durationSeconds', 'durationSec', 'durationInSeconds', 'totalDuration', 'animationDuration', 'loopDuration',
-        'durationMs', 'durationMilliseconds', 'totalDurationMs'] : [key];
+    const aliases = key === 'width' ? ['width', 'targetWidth', 'videoWidth', 'canvasWidth'] :
+      key === 'height' ? ['height', 'targetHeight', 'videoHeight', 'canvasHeight'] :
+      key === 'fps' ? ['fps', 'frameRate'] :
+      key === 'targetVideoBitrate' ? ['targetVideoBitrate', 'targetBitrateMbps'] :
+      key === 'duration' ?
+        ['duration', 'durationSeconds', 'durationSec', 'durationInSeconds', 'totalDuration', 'animationDuration', 'loopDuration',
+          'durationMs', 'durationMilliseconds', 'totalDurationMs'] : [key];
     let found = false;
     for (const item of sources) {
       for (const name of aliases) {
         if (item[name] !== undefined) {
-          m[key] = key === 'duration' ? parseSourceDuration(item[name], /Ms$|Milliseconds$/.test(name)) : item[name];
+          m[key] = key === 'duration' ? parseSourceDuration(item[name], /Ms$|Milliseconds$/.test(name)) :
+            name === 'targetBitrateMbps' ? Number(item[name]) * 1_000_000 : item[name];
           found = true; break;
         }
       }

@@ -1,4 +1,5 @@
 import { sourceForQuickRender } from './animation-reader.js';
+import { animationFrame } from './duration-settings.js';
 import { fullscreenButton, makePreviewFullscreen } from './preview-fullscreen.js';
 import { makePreviewResolution } from './preview-resolution.js';
 
@@ -50,16 +51,24 @@ draw.meta = { title: 'Quick Preview example', width: 1280, height: 720, fps: 30,
 module.exports = draw;
 `;
 
-export function makeQuickPreview({ makeBridge, onModeChange, onUse, readDefaults }) {
+export function makeQuickPreview({ makeBridge, onModeChange, onUse, readDefaults, readTiming }) {
   const $ = id => document.getElementById(id);
   const editor = $('quick-code');
   const fullscreen = makePreviewFullscreen($('quick-viewport'), $('quick-fullscreen'));
-  const state = { active: false, bridge: null, revision: 0, timer: 0, raf: 0, meta: null,
+  const state = { active: false, bridge: null, revision: 0, seekVersion: 0, timer: 0, raf: 0, meta: null,
     ready: false, playing: false, drawing: false, pendingTime: null, time: 0, origin: 0, originTime: 0,
     lastFrameAt: -Infinity, source: '', bytes: 0, editingBlocked: false, useBlocked: false };
   const resolution = makePreviewResolution($('quick-canvas'), () => {
     if (state.active && state.ready && !state.drawing && resolution.needsRedraw(state.meta)) void frame(state.time);
   });
+
+  function timing() {
+    if (!state.meta) return null;
+    if (readTiming) {
+      try { return readTiming(state.meta); } catch { /* fall back to source timing */ }
+    }
+    return { fps: state.meta.fps, duration: state.meta.duration, durationMode: 'clip' };
+  }
 
   function status(text, error = false) {
     $('quick-status').textContent = String(text).slice(0, 5000);
@@ -112,23 +121,29 @@ export function makeQuickPreview({ makeBridge, onModeChange, onUse, readDefaults
   }
   async function frame(time, revision = state.revision, bridge = state.bridge) {
     if (!state.meta || !current(revision, bridge)) return false;
+    const t = timing();
+    time = Math.max(0, Math.min(t.duration, time));
     if (state.drawing) { state.pendingTime = time; return false; }
     const dimensions = resolution.size(state.meta);
     if (!dimensions) return false;
     state.drawing = true;
+    const mySeekVersion = state.seekVersion;
     const { width, height } = dimensions;
     let drawn = false;
     try {
-      const result = await bridge.call('draw', { width, height, time }, [], 10000);
-      if (!current(revision, bridge)) { result.bitmap.close(); return false; }
+      const sample = animationFrame(time, state.meta, t);
+      const result = await bridge.call('draw', { width, height, ...sample }, [], 10000);
+      if (!current(revision, bridge) || mySeekVersion !== state.seekVersion) { result.bitmap.close(); return false; }
       const canvas = $('quick-canvas');
       try {
         if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
         canvas.getContext('2d').drawImage(result.bitmap, 0, 0);
       } finally { result.bitmap.close(); }
       state.time = time;
-      $('quick-seek').value = time;
-      $('quick-time').textContent = time.toFixed(2) + ' / ' + state.meta.duration.toFixed(2) + ' s';
+      if (state.pendingTime === null) {
+        $('quick-seek').value = time;
+        $('quick-time').textContent = time.toFixed(2) + ' / ' + t.duration.toFixed(2) + ' s';
+      }
       drawn = true;
       return true;
     } catch (error) { failure(error, revision, bridge); return false; }
@@ -147,7 +162,8 @@ export function makeQuickPreview({ makeBridge, onModeChange, onUse, readDefaults
   }
   function tick(now) {
     if (!state.active || !state.playing || !state.ready) return;
-    const duration = state.meta.duration;
+    const t = timing();
+    const duration = t.duration;
     let time = state.originTime + (now - state.origin) / 1000;
     const ended = time >= duration && !$('quick-loop').checked;
     time = ended ? duration : time % duration;
@@ -160,7 +176,8 @@ export function makeQuickPreview({ makeBridge, onModeChange, onUse, readDefaults
   }
   function play() {
     if (!state.active || !state.ready || state.editingBlocked) return;
-    if (state.time >= state.meta.duration) state.time = 0;
+    const duration = timing().duration;
+    if (state.time >= duration) state.time = 0;
     state.originTime = state.time;
     state.origin = performance.now();
     state.lastFrameAt = -Infinity;
@@ -178,8 +195,9 @@ export function makeQuickPreview({ makeBridge, onModeChange, onUse, readDefaults
       if (!current(revision, bridge)) return;
       state.meta = meta;
       state.time = 0;
+      const t = timing();
       $('quick-stage').style.aspectRatio = meta.width + ' / ' + meta.height;
-      $('quick-seek').max = meta.duration;
+      $('quick-seek').max = t.duration;
       if (!await frame(0, revision, bridge) || !current(revision, bridge)) return;
       state.ready = true;
       state.source = source;
@@ -259,8 +277,20 @@ export function makeQuickPreview({ makeBridge, onModeChange, onUse, readDefaults
   $('quick-example').addEventListener('click', () => { editor.value = QUICK_PREVIEW_EXAMPLE; schedule(true); });
   $('quick-clear').addEventListener('click', () => { editor.value = ''; schedule(); editor.focus(); });
   $('quick-restart').addEventListener('click', () => schedule(true));
+  const seekQuick = () => {
+    if (!state.meta) return;
+    pause();
+    const t = timing();
+    const target = Math.max(0, Math.min(t.duration, Number($('quick-seek').value)));
+    state.seekVersion++;
+    state.time = target;
+    $('quick-time').textContent = target.toFixed(2) + ' / ' + t.duration.toFixed(2) + ' s';
+    void frame(target);
+  };
   $('quick-play').addEventListener('click', () => state.playing ? pause() : play());
-  $('quick-seek').addEventListener('input', () => { pause(); void frame(Number($('quick-seek').value)); });
+  $('quick-seek').addEventListener('pointerdown', pause);
+  $('quick-seek').addEventListener('input', seekQuick);
+  $('quick-seek').addEventListener('change', seekQuick);
   $('quick-use').addEventListener('click', async () => {
     if ($('quick-use').disabled) return;
     try { await onUse(sourceForQuickRender(state.source, state.meta)); }
@@ -273,6 +303,18 @@ export function makeQuickPreview({ makeBridge, onModeChange, onUse, readDefaults
     settingsChanged() {
       if (state.active && editor.value.trim() && !state.editingBlocked &&
           (!state.meta || state.meta.reader?.defaulted?.length)) schedule(true);
+    },
+    timingChanged() {
+      if (!state.active || !state.ready || !state.meta) return;
+      pause();
+      const t = timing();
+      const nextTime = Math.min(state.time, t.duration);
+      state.seekVersion++;
+      state.time = nextTime;
+      $('quick-seek').max = t.duration;
+      $('quick-seek').value = nextTime;
+      $('quick-time').textContent = nextTime.toFixed(2) + ' / ' + t.duration.toFixed(2) + ' s';
+      void frame(nextTime);
     },
     setBlocked({ editing, using }) {
       const changed = state.editingBlocked !== editing;

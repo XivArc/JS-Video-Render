@@ -73,7 +73,7 @@ const fileFullscreen = makePreviewFullscreen($('files-viewport'), $('files-fulls
 const prism = makePrismAnimation(document.querySelector('.prism-art'));
 const state = {
   source: '', fileName: '', meta: null, preview: null, exporting: null,
-  playing: false, raf: 0, time: 0, origin: 0, originTime: 0,
+  playing: false, raf: 0, time: 0, origin: 0, originTime: 0, seekVersion: 0,
   drawing: false, pendingTime: null, previewFrame: null, loading: false, busy: false, cancelRequested: false, fileStream: null,
   activeSettings: null, lastRenderBitrate: null, jobs: [], currentJob: null, preparing: null, repairing: null,
   cloudQueueJobId: null, previewJob: null, endingProbe: null,
@@ -282,11 +282,15 @@ function pause() {
   $('play').textContent = '▶';
 }
 
-function previewTiming() {
+function previewTimingFor(meta) {
   const { durationChoice, extraSeconds, endingBehavior } = durationPreferences();
   const choice = durationChoice === 'extend' && !validExtraSeconds(extraSeconds) ? 'full' : durationChoice;
   const fps = Number($('fps').value);
-  return { fps, endingBehavior, ...durationSettings(state.meta.duration, choice, fps, extraSeconds) };
+  return { fps, endingBehavior, ...durationSettings(meta.duration, choice, fps, extraSeconds) };
+}
+
+function previewTiming() {
+  return previewTimingFor(state.meta);
 }
 
 function updateDurationNote() {
@@ -346,26 +350,33 @@ async function analyzePreviewEnding() {
 async function updatePreviewTiming() {
   updateDurationNote();
   updateEstimate();
+  quickPreview?.timingChanged();
   if (!state.meta || !state.preview) return;
   pause();
   const preview = state.preview;
-  $('seek').max = previewTiming().duration;
+  const duration = previewTiming().duration;
+  state.seekVersion++;
+  state.time = 0;
+  $('seek').max = duration;
+  $('seek').value = 0;
+  $('time').textContent = '0.00 / ' + duration.toFixed(2) + ' s';
   await analyzePreviewEnding();
   if (state.preview === preview) void draw(0);
 }
 
 async function draw(time) {
   if (!state.preview || !state.meta) return;
+  const timing = previewTiming();
+  time = Math.max(0, Math.min(timing.duration, time));
   if (state.drawing) { state.pendingTime = time; return; }
   const dimensions = fileResolution.size(state.meta);
   if (!dimensions) return false;
   const bridge = state.preview;
+  const mySeekVersion = state.seekVersion;
   state.drawing = true;
   const { width, height } = dimensions;
   let drawn = false;
   try {
-    const timing = previewTiming();
-    time = Math.max(0, Math.min(timing.duration, time));
     const frame = animationFrame(time, state.meta, timing);
     const sourceTime = frame.time;
     const previous = state.previewFrame;
@@ -374,7 +385,7 @@ async function draw(time) {
       previous.width === width && previous.height === height && previous.sourceTime === sourceTime;
     if (!reuse) {
       const { bitmap, canvasRepair } = await bridge.call('draw', { width, height, ...frame }, [], 10000);
-      if (bridge !== state.preview) { bitmap.close(); return; }
+      if (bridge !== state.preview || mySeekVersion !== state.seekVersion) { bitmap.close(); return; }
       const canvas = $('preview');
       try {
         if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
@@ -384,9 +395,12 @@ async function draw(time) {
       $('canvas-repair-note').textContent = canvasRepair?.repairedCalls ? repairText(canvasRepair) :
         'Canvas auto-repair is on. Coordinate arrays and point objects are unpacked automatically.';
     }
+    if (mySeekVersion !== state.seekVersion) return false;
     state.time = time;
-    $('seek').value = time;
-    $('time').textContent = time.toFixed(2) + ' / ' + timing.duration.toFixed(2) + ' s';
+    if (state.pendingTime === null) {
+      $('seek').value = time;
+      $('time').textContent = time.toFixed(2) + ' / ' + timing.duration.toFixed(2) + ' s';
+    }
     drawn = true;
     return true;
   } catch (error) {
@@ -434,6 +448,7 @@ $('capabilities').classList.toggle('unsupported', !browserReady);
 quickPreview = makeQuickPreview({
   makeBridge: () => makeBridge(undefined, true),
   readDefaults: readAnimationDefaults,
+  readTiming: previewTimingFor,
   onModeChange: active => {
     if (active) void fileFullscreen.exit();
     pause(); $('source-badge').hidden = active;
@@ -717,7 +732,19 @@ $('play').addEventListener('click', () => {
   $('play').textContent = 'Ⅱ';
   state.raf = requestAnimationFrame(tick);
 });
-$('seek').addEventListener('input', () => { pause(); void draw(Number($('seek').value)); });
+const seekFile = () => {
+  if (!state.meta) return;
+  pause();
+  const duration = previewTiming().duration;
+  const target = Math.max(0, Math.min(duration, Number($('seek').value)));
+  state.seekVersion++;
+  state.time = target;
+  $('time').textContent = target.toFixed(2) + ' / ' + duration.toFixed(2) + ' s';
+  void draw(target);
+};
+$('seek').addEventListener('pointerdown', pause);
+$('seek').addEventListener('input', seekFile);
+$('seek').addEventListener('change', seekFile);
 function updateEngineNotes() {
   const cloud = isCloud();
   const batch = state.jobs.length > 1;
