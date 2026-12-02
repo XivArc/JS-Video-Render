@@ -113,6 +113,41 @@ export function sourceHeaderMetadata(source) {
   return values;
 }
 
+// Inspect only direct top-level declarations inside the entry function body
+// (brace depth 1), ignoring nested helpers/blocks, comments, and strings.
+export function entryFunctionDuration(fn) {
+  if (typeof fn !== 'function') return NaN;
+  const src = fn.toString();
+  const bodyStart = src.indexOf('{');
+  if (bodyStart < 0) return NaN;
+  let top = '';
+  let depth = 0, quote = '', escape = false, lineComment = false, blockComment = false;
+  for (let i = bodyStart; i < src.length; i++) {
+    const ch = src[i], next = src[i + 1];
+    if (lineComment) { if (ch === '\n') { lineComment = false; if (depth === 1) top += '\n'; } continue; }
+    if (blockComment) { if (ch === '*' && next === '/') { blockComment = false; i++; } continue; }
+    if (quote) {
+      if (escape) escape = false;
+      else if (ch === '\\') escape = true;
+      else if (ch === quote) quote = '';
+      continue;
+    }
+    if (ch === '/' && next === '/') { lineComment = true; i++; continue; }
+    if (ch === '/' && next === '*') { blockComment = true; i++; continue; }
+    if (ch === '\'' || ch === '"' || ch === '`') { quote = ch; continue; }
+    if (ch === '{') { depth++; continue; }
+    if (ch === '}') { depth--; if (depth === 0) break; continue; }
+    if (depth === 1) top += ch;
+  }
+  const matches = [];
+  const pattern = /\b(?:const|let|var)\s+(duration|DURATION|durationSeconds|DURATION_SECONDS|durationSec|DURATION_SEC|totalDuration|TOTAL_DURATION|animationDuration|ANIMATION_DURATION|loopDuration|LOOP_DURATION|durationMs|DURATION_MS|durationMilliseconds|DURATION_MILLISECONDS)\s*=\s*(\d+(?:\.\d+)?)\s*(?:;|,|\r?\n|$)/g;
+  for (const match of top.matchAll(pattern)) {
+    const seconds = parseSourceDuration(Number(match[2]), /ms$|milliseconds$/i.test(match[1]));
+    if (Number.isFinite(seconds) && seconds > 0 && !matches.includes(seconds)) matches.push(seconds);
+  }
+  return matches.length === 1 ? matches[0] : NaN;
+}
+
 function resolveAnimation(imported, common, captured, metadataDefaults, header) {
   const candidates = [imported.default, imported, common.exports, common.exports?.default,
     ...Object.values(globalThis.SmartHomeAnimations || {}), captured.animation, captured];
@@ -175,6 +210,12 @@ function resolveAnimation(imported, common, captured, metadataDefaults, header) 
         if (Number.isInteger(frames) && frames > 0) {
           m.duration = frames / m.fps; found = true; inferred.push('duration'); break;
         }
+      }
+    }
+    if (!found && key === 'duration') {
+      const localDuration = entryFunctionDuration(fn);
+      if (Number.isFinite(localDuration) && localDuration > 0) {
+        m.duration = localDuration; found = true; inferred.push('duration');
       }
     }
     if (!found && fields.includes(key) && metadataDefaults?.[key] !== undefined) {
