@@ -32,7 +32,14 @@ function captureBindings() {
       typeof durationSeconds !== 'undefined' ? durationSeconds : typeof durationSec !== 'undefined' ? durationSec :
       typeof TOTAL_DURATION !== 'undefined' ? TOTAL_DURATION : typeof ANIMATION_DURATION !== 'undefined' ? ANIMATION_DURATION :
       typeof totalDuration !== 'undefined' ? totalDuration : typeof animationDuration !== 'undefined' ? animationDuration :
-      typeof LOOP_DURATION !== 'undefined' ? LOOP_DURATION : undefined,
+      typeof LOOP_DURATION !== 'undefined' ? LOOP_DURATION : typeof loopDuration !== 'undefined' ? loopDuration :
+      typeof CLIP_DURATION !== 'undefined' ? CLIP_DURATION : typeof clipDuration !== 'undefined' ? clipDuration :
+      typeof VIDEO_DURATION !== 'undefined' ? VIDEO_DURATION : typeof videoDuration !== 'undefined' ? videoDuration :
+      typeof CYCLE_DURATION !== 'undefined' ? CYCLE_DURATION : typeof cycleDuration !== 'undefined' ? cycleDuration :
+      typeof LOOP_SECONDS !== 'undefined' ? LOOP_SECONDS : typeof LOOP_SEC !== 'undefined' ? LOOP_SEC :
+      typeof loopSeconds !== 'undefined' ? loopSeconds : typeof loopSec !== 'undefined' ? loopSec :
+      typeof LOOP === 'number' && Number.isFinite(LOOP) && LOOP > 0 ? LOOP :
+      typeof loop === 'number' && Number.isFinite(loop) && loop > 0 ? loop : undefined,
     durationMs: typeof DURATION_MS !== 'undefined' ? DURATION_MS : typeof durationMs !== 'undefined' ? durationMs :
       typeof DURATION_MILLISECONDS !== 'undefined' ? DURATION_MILLISECONDS : undefined,
     totalFrames: typeof TOTAL_FRAMES !== 'undefined' ? TOTAL_FRAMES : typeof FRAME_COUNT !== 'undefined' ? FRAME_COUNT :
@@ -140,12 +147,25 @@ export function entryFunctionDuration(fn) {
     if (depth === 1) top += ch;
   }
   const matches = [];
-  const pattern = /\b(?:const|let|var)\s+(duration|DURATION|durationSeconds|DURATION_SECONDS|durationSec|DURATION_SEC|totalDuration|TOTAL_DURATION|animationDuration|ANIMATION_DURATION|loopDuration|LOOP_DURATION|durationMs|DURATION_MS|durationMilliseconds|DURATION_MILLISECONDS)\s*=\s*(\d+(?:\.\d+)?)\s*(?:;|,|\r?\n|$)/g;
+  const pattern = /\b(?:const|let|var)\s+(duration|DURATION|durationSeconds|DURATION_SECONDS|durationSec|DURATION_SEC|totalDuration|TOTAL_DURATION|animationDuration|ANIMATION_DURATION|loopDuration|LOOP_DURATION|clipDuration|CLIP_DURATION|videoDuration|VIDEO_DURATION|cycleDuration|CYCLE_DURATION|loopSeconds|LOOP_SECONDS|loopSec|LOOP_SEC|LOOP|loop|durationMs|DURATION_MS|durationMilliseconds|DURATION_MILLISECONDS)\s*=\s*(\d+(?:\.\d+)?)\s*(?:;|,|\r?\n|$)/g;
   for (const match of top.matchAll(pattern)) {
     const seconds = parseSourceDuration(Number(match[2]), /ms$|milliseconds$/i.test(match[1]));
     if (Number.isFinite(seconds) && seconds > 0 && !matches.includes(seconds)) matches.push(seconds);
   }
-  return matches.length === 1 ? matches[0] : NaN;
+  if (matches.length === 1) return matches[0];
+  if (matches.length > 1) return NaN;
+  const paramMatch = src.slice(0, bodyStart).match(/\([^,)]+,\s*([A-Za-z_$][\w$]*)/);
+  if (paramMatch) {
+    const timeVar = paramMatch[1].replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const modPattern = new RegExp('\\b' + timeVar + '\\s*%\\s*(\\d+(?:\\.\\d+)?)\\b', 'g');
+    const mods = [];
+    for (const match of top.matchAll(modPattern)) {
+      const value = Number(match[1]);
+      if (Number.isFinite(value) && value >= 1 && !mods.includes(value)) mods.push(value);
+    }
+    if (mods.length === 1) return mods[0];
+  }
+  return NaN;
 }
 
 function resolveAnimation(imported, common, captured, metadataDefaults, header) {
