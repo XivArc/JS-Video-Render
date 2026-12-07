@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { animationFrame, animationTime, durationFramePlan, durationSettings, normalizeEndLoop } from '../../src/duration-settings.js';
 import { validateCloudJob } from '../../src/cloud-job.js';
-import { sourceHeaderMetadata } from '../../src/animation-reader.js';
+import { sourceHeaderMetadata, entryFunctionDuration } from '../../src/animation-reader.js';
 
 const timing = (source, choice, fps = 60, extra) => ({ fps, ...durationSettings(source, choice, fps, extra) });
 
@@ -35,6 +35,32 @@ test('a leading duration, resolution and FPS tuple establishes the source timing
   const header = '/**\n * 25 seconds, 3840 × 2160, 60 fps. The renderer supplies seconds.\n */';
   assert.deepEqual(sourceHeaderMetadata(header), { width: [3840], height: [2160], fps: [60], duration: [25] });
   assert.deepEqual(sourceHeaderMetadata('function draw() {}\n' + header).duration, []);
+  const piped = '// Format: 16:9 | Resolution: 4K UHD (3840x2160) Responsive | Duration: 25s Seamless Loop | Target Export: 100 Mbps';
+  assert.deepEqual(sourceHeaderMetadata(piped), { width: [3840], height: [2160], fps: [], duration: [25] });
+});
+
+test('local duration constant at top level of draw() is detected while nested helpers are ignored', () => {
+  function drawWithLocal() {
+    const duration = 25;
+    function helper() { const duration = 0.5; return duration; }
+    return helper() + duration;
+  }
+  assert.equal(entryFunctionDuration(drawWithLocal), 25);
+  function drawWithLocalLoop() {
+    const LOOP = 25;
+    return LOOP;
+  }
+  assert.equal(entryFunctionDuration(drawWithLocalLoop), 25);
+  function drawWithModulo(ctx, time) {
+    const t = ((time % 25) + 25) % 25;
+    return t;
+  }
+  assert.equal(entryFunctionDuration(drawWithModulo), 25);
+  function drawWithNestedOnly() {
+    function helper() { const duration = 0.5; return duration; }
+    return helper();
+  }
+  assert.ok(Number.isNaN(entryFunctionDuration(drawWithNestedOnly)));
 });
 
 test('the region keeps the source clock through the original clip and holds the last complete frame during its loop', () => {
