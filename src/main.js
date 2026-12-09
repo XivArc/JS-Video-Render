@@ -167,10 +167,6 @@ function updateControls() {
   $('duration').disabled = blocked || extended;
   $('extra-seconds').disabled = blocked || !extended;
   $('ending-behavior').disabled = blocked || !extended;
-  const usesBitrate = currentFormat().usesBitrate;
-  $('bitrate-mode').disabled = blocked || !usesBitrate;
-  $('bitrate').disabled = blocked || !usesBitrate;
-  $('random-bitrate').disabled = blocked || !usesBitrate;
   $('save-mode').disabled = blocked || isCloud();
   $('render').disabled = blocked || quickPreview?.active || !state.jobs.length || (!isCloud() && !browserReady) ||
     (extended && !validExtraSeconds($('extra-seconds').valueAsNumber));
@@ -199,7 +195,7 @@ function exportPreferences() {
     bitrate: Math.round(Number($('bitrate').value) * 1_000_000), saveMode: $('save-mode').value,
   };
   if (preferences.resolution !== 'native') validateDimensions(preferences.width, preferences.height);
-  if (formatInfo.usesBitrate) validateTargetBitrate(preferences.bitrate, preferences.bitrateMode);
+  validateTargetBitrate(preferences.bitrate, preferences.bitrateMode);
   if (preferences.engine !== 'ffmpeg') throw new Error('Use FFmpeg for export.');
   return preferences;
 }
@@ -243,8 +239,8 @@ function durationText(seconds) {
 
 function updateEstimate() {
   const formatInfo = currentFormat();
-  if (!formatInfo.usesBitrate) {
-    $('estimate').textContent = formatInfo.id === 'mov-prores4444' ? 'Auto · ProRes 4444' : 'Auto · Lossless PNG';
+  if (formatInfo.id === 'mov-png') {
+    $('estimate').textContent = 'Auto · Lossless PNG';
     return;
   }
   if (!state.meta) { $('estimate').textContent = '—'; return; }
@@ -268,15 +264,17 @@ function updateBitrateMode() {
   $('bitrate').readOnly = !manual;
   $('bitrate').min = manual ? 1 : profile.minMbps;
   $('bitrate').max = manual ? 200 : profile.maxMbps;
-  $('random-bitrate').hidden = manual || !formatInfo.usesBitrate;
-  $('bitrate-mode-note').textContent = !formatInfo.usesBitrate ?
-    (formatInfo.id === 'mov-prores4444' ?
-      'Apple ProRes 4444 sets bitrate automatically from its 10-bit alpha profile (yuva444p10le). Ideal for microstock.' :
-      'QuickTime PNG uses lossless RGBA compression automatically (no H.264 target bitrate). Crisp edges for flat 2D & icons.') :
+  $('random-bitrate').hidden = manual;
+  $('bitrate-mode-note').textContent = formatInfo.id === 'mov-prores4444' ?
+    (manual ?
+      'Target bitrate guides ProRes 4444 bits/macroblock (yuva444p10le). Actual bitrate varies with visual complexity.' :
+      'New random target for each file within ' + profile.minMbps + '–' + profile.maxMbps + ' Mbps to guide ProRes 4444 quality.') :
+    formatInfo.id === 'mov-png' ?
+    'QuickTime PNG is lossless RGBA (actual file bitrate depends on visual complexity; target bitrate stays saved for MP4/ProRes).' :
     manual ?
     'Enter 1–200 Mbps. Every file uses this target; measured video bitrate is checked within ±5%.' :
     'New random target for each file within ' + profile.minMbps + '–' + profile.maxMbps + ' Mbps. Works with any selected resolution.';
-  if (!manual && formatInfo.usesBitrate) randomizeBitrate();
+  if (!manual) randomizeBitrate();
   updateEngineNotes();
 }
 
@@ -934,6 +932,9 @@ function onProgress(data, job) {
 function encodingDetails(s, target = s.bitrate) {
   const formatInfo = getExportFormat(s.format);
   const dimensions = s.resolution === 'native' ? 'original size per file' : s.width + ' × ' + s.height;
+  if (formatInfo.id === 'mov-prores4444') {
+    return formatInfo.summary + ' · target ' + (target / 1_000_000).toFixed(3) + ' Mbps · ' + dimensions + ' · ' + s.fps + ' FPS';
+  }
   if (!formatInfo.usesBitrate) {
     return formatInfo.summary + ' · ' + dimensions + ' · ' + s.fps + ' FPS';
   }

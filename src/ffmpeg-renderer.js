@@ -6,7 +6,7 @@ import { validateTargetBitrate, verifiedBitrate, nextBitrate, bitrateRangeText }
 import { animationFrame, animationFramePlan, shouldAnalyzeEnding } from './duration-settings.js';
 import { animationDefaults } from './animation-reader.js';
 import { probeEnding } from './ending-probe.js';
-import { EXPORT_FORMATS } from './render-settings.js';
+import { EXPORT_FORMATS, proresBitsPerMb } from './render-settings.js';
 
 const MAX_OUTPUT_BYTES = 500_000_000;
 const MAX_WORKING_FILES_BYTES = 600_000_000;
@@ -146,8 +146,10 @@ export function makeFfmpegBridge(makeCanvasBridge, onEvent) {
         ];
         let codecArgs;
         if (formatInfo.id === 'mov-prores4444') {
+          const bitsPerMb = proresBitsPerMb({ ...s, bitrate: targetBitrate });
           codecArgs = [
             '-c:v', 'prores_ks', '-profile:v', '4444', '-vendor', 'apl0',
+            ...(bitsPerMb ? ['-bits_per_mb', String(bitsPerMb)] : []),
             '-pix_fmt', 'yuva444p10le', '-alpha_bits', '16', '-r', String(s.fps),
             '-movflags', '+faststart', '-f', 'mov', outputName,
           ];

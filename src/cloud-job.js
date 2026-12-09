@@ -49,7 +49,7 @@ export function validateCloudJob(job) {
   });
   const normalized = { version: 1, id: job.id, settings: {
     format: settings.format, fps: settings.fps, durationChoice: settings.durationChoice,
-    ...(formatInfo.usesBitrate ? { bitrateMode: settings.bitrateMode } : {}), ...dimensions,
+    ...(settings.bitrateMode ? { bitrateMode: settings.bitrateMode } : {}), ...dimensions,
     ...(extend ? { extraSeconds: settings.extraSeconds, endingBehavior: settings.endingBehavior ?? 'source' } : {}),
   }, files };
   if (bytes(JSON.stringify(normalized)) > MAX_CLOUD_JOB_BYTES) throw new Error('The cloud job exceeds 20 MB. Select fewer files for this job.');
@@ -57,10 +57,8 @@ export function validateCloudJob(job) {
 }
 
 export function createCloudJob(preferences, sources) {
-  const formatInfo = EXPORT_FORMATS[preferences.format];
   const used = [preferences.bitrate];
   const files = sources.map((file, index) => {
-    if (!formatInfo?.usesBitrate) return { fileName: file.fileName, source: file.source };
     const bitrate = index === 0 ? preferences.bitrate : nextBitrate(preferences.bitrateMode, preferences.bitrate, used);
     used.push(bitrate);
     return { fileName: file.fileName, source: file.source, bitrate };
