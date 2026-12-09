@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { chromium } from 'playwright';
 import { validateCloudJob, MAX_CLOUD_JOB_BYTES } from '../src/cloud-job.js';
 import { nextBitrate, verifiedBitrate } from '../src/bitrate-profiles.js';
-import { exportDimensions } from '../src/render-settings.js';
+import { exportDimensions, getExportFormat } from '../src/render-settings.js';
 import { animationFramePlan, durationSettings, shouldAnalyzeEnding } from '../src/duration-settings.js';
 import { animationDefaults } from '../src/animation-reader.js';
 import { outputFileName, uniqueOutputName } from '../src/render-queue.js';
@@ -84,21 +84,40 @@ async function startServer() {
 }
 
 async function encode(source, fileName, settings, path, meta) {
+  const formatInfo = getExportFormat(settings.format);
   const { totalFrames: total, drawFrames, holdFrames } = animationFramePlan(meta, settings);
   const started = performance.now();
-  const rate = String(settings.bitrate);
   let tail = '';
-  const child = spawn('ffmpeg', ['-hide_banner', '-loglevel', 'warning', '-y', '-nostats', '-filter_threads', '2',
+  const baseArgs = ['-hide_banner', '-loglevel', 'warning', '-y', '-nostats', '-filter_threads', '2',
     '-f', 'image2pipe', '-vcodec', 'png',
     '-framerate', String(settings.fps), '-i', 'pipe:0',
     ...(holdFrames ? ['-vf', 'tpad=stop_mode=clone:stop=' + holdFrames] : []),
-    '-frames:v', String(total), '-an',
-    '-c:v', 'libx264', '-threads', String(threads), '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
-    '-b:v', rate, '-minrate', rate, '-maxrate', rate, '-bufsize', rate,
-    '-x264-params', 'nal-hrd=vbr:filler=1:vbv-init=1:force-cfr=1', '-g', String(settings.fps * 2),
-    '-sc_threshold', '0', '-r', String(settings.fps), '-metadata', 'title=' + meta.title,
-    '-progress', 'pipe:3', '-stats_period', '1', '-f', settings.format, path,
-  ], { stdio: ['pipe', 'ignore', 'pipe', 'pipe'] });
+    '-frames:v', String(total), '-an'];
+  let codecArgs;
+  if (formatInfo.id === 'mov-prores4444') {
+    codecArgs = [
+      '-c:v', 'prores_ks', '-threads', String(threads), '-profile:v', '4444', '-vendor', 'apl0',
+      '-pix_fmt', 'yuva444p10le', '-alpha_bits', '16', '-r', String(settings.fps),
+      '-metadata', 'title=' + meta.title, '-movflags', '+faststart',
+      '-progress', 'pipe:3', '-stats_period', '1', '-f', 'mov', path,
+    ];
+  } else if (formatInfo.id === 'mov-png') {
+    codecArgs = [
+      '-c:v', 'png', '-threads', String(threads), '-pix_fmt', 'rgba', '-r', String(settings.fps),
+      '-metadata', 'title=' + meta.title, '-movflags', '+faststart',
+      '-progress', 'pipe:3', '-stats_period', '1', '-f', 'mov', path,
+    ];
+  } else {
+    const rate = String(settings.bitrate);
+    codecArgs = [
+      '-c:v', 'libx264', '-threads', String(threads), '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
+      '-b:v', rate, '-minrate', rate, '-maxrate', rate, '-bufsize', rate,
+      '-x264-params', 'nal-hrd=vbr:filler=1:vbv-init=1:force-cfr=1', '-g', String(settings.fps * 2),
+      '-sc_threshold', '0', '-r', String(settings.fps), '-metadata', 'title=' + meta.title,
+      '-progress', 'pipe:3', '-stats_period', '1', '-f', formatInfo.muxer, path,
+    ];
+  }
+  const child = spawn('ffmpeg', [...baseArgs, ...codecArgs], { stdio: ['pipe', 'ignore', 'pipe', 'pipe'] });
   encoder = child;
   child.stdin.on('error', () => {});
   child.stderr.on('data', chunk => { tail = (tail + chunk).slice(-4000); });
@@ -158,21 +177,27 @@ function recoverable(error) {
   return /\[(?:FRAME_READ_FAILED|FRAME_ENCODE_FAILED|SOURCE_READ_FAILED|FRAME_TRANSFER_FAILED|WORKER_TIMEOUT|WORKER_CRASH)\]|Target (?:page, context or browser has been closed|closed)|(?:Page|Browser) crashed|browser has disconnected/i.test(String(error.message || error));
 }
 
-function inspect(path, settings, target) {
+function inspect(path, settings, target, fileBytes) {
+  const formatInfo = getExportFormat(settings.format);
   const info = JSON.parse(execFileSync('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-count_packets',
-    '-show_entries', 'stream=codec_name,width,height,avg_frame_rate,duration,bit_rate,nb_read_packets', '-of', 'json', path],
+    '-show_entries', 'stream=codec_name,pix_fmt,width,height,avg_frame_rate,duration,bit_rate,nb_read_packets', '-of', 'json', path],
   { encoding: 'utf8', maxBuffer: 1_000_000 }));
   const stream = info.streams?.[0];
   const total = Math.round(settings.duration * settings.fps);
   const [numerator, denominator] = String(stream?.avg_frame_rate).split('/').map(Number);
-  if (!stream || stream.codec_name !== 'h264' || stream.width !== settings.width || stream.height !== settings.height ||
+  const hasAlphaPixFmt = /^(?:yuva|rgba|argb|bgra|abgr)/i.test(String(stream?.pix_fmt || ''));
+  if (!stream || stream.codec_name !== formatInfo.ffprobeCodec || (formatInfo.alpha && !hasAlphaPixFmt) ||
+      stream.width !== settings.width || stream.height !== settings.height ||
       Number(stream.nb_read_packets) !== total || Math.abs(numerator / denominator - settings.fps) > .01 ||
       !Number.isFinite(Number(stream.duration)) || Math.abs(Number(stream.duration) - total / settings.fps) > .01) {
-    throw new Error('Video verification failed: codec, dimensions, FPS, frames, or duration do not match.');
+    throw new Error('Video verification failed: codec, alpha pixel format, dimensions, FPS, frames, or duration do not match.');
   }
-  const bitrate = Number(stream.bit_rate);
-  return { verified: verifiedBitrate(bitrate, settings.bitrateMode, target),
-    videoBitrate: bitrate, frames: total, duration: Number(stream.duration) };
+  const duration = Number(stream.duration);
+  const parsedBitrate = Number(stream.bit_rate);
+  const bitrate = Number.isFinite(parsedBitrate) && parsedBitrate > 0 ?
+    parsedBitrate : Math.round(fileBytes * 8 / Math.max(duration, 1 / settings.fps));
+  return { verified: formatInfo.usesBitrate ? verifiedBitrate(bitrate, settings.bitrateMode, target) : true,
+    videoBitrate: bitrate, pixFmt: stream.pix_fmt, frames: total, duration };
 }
 
 async function renderFile(file, job, index, used) {
@@ -192,7 +217,8 @@ async function renderFile(file, job, index, used) {
         const loadSource = () => page.evaluate(({ source, name, metadataDefaults }) =>
           window.loadAnimation(source, name, metadataDefaults), loadPayload);
         const meta = await loadSource();
-        const settings = { ...job.settings, ...exportDimensions(job.settings, meta),
+        const formatInfo = getExportFormat(job.settings.format);
+        const settings = { ...job.settings, alpha: formatInfo.alpha, ...exportDimensions(job.settings, meta),
           ...durationSettings(meta.duration, job.settings.durationChoice, job.settings.fps, job.settings.extraSeconds) };
         if (settings.duration * settings.fps < 1 || settings.duration * settings.fps > 30000) throw new Error('Cloud export supports 1–30,000 frames per video.');
         const loadForRender = async () => {
@@ -215,29 +241,39 @@ async function renderFile(file, job, index, used) {
           try { const handle = await open(path, 'wx'); await handle.close(); break; }
           catch (error) { if (error.code !== 'EEXIST') throw error; }
         }
-        for (let attempt = 1; attempt <= 3; attempt++) {
-          const estimate = target * settings.duration / 8;
+        const maxAttempts = formatInfo.usesBitrate ? 3 : 1;
+        for (let attempt = 1; attempt <= maxAttempts; attempt++) {
           const disk = await statfs(outDir);
-          if (estimate > 2_000_000_000 || totalBytes + estimate > 8_000_000_000 || disk.bavail * disk.bsize < estimate + 500_000_000) {
-            throw new Error('Cloud output exceeds the available disk budget (2 GB/video, 8 GB/job). Choose fewer files or a shorter duration.');
+          if (formatInfo.usesBitrate) {
+            const estimate = target * settings.duration / 8;
+            if (estimate > 2_000_000_000 || totalBytes + estimate > 8_000_000_000 || disk.bavail * disk.bsize < estimate + 500_000_000) {
+              throw new Error('Cloud output exceeds the available disk budget (2 GB/video, 8 GB/job). Choose fewer files or a shorter duration.');
+            }
+            settings.bitrate = target;
+          } else if (totalBytes >= 8_000_000_000 || disk.bavail * disk.bsize < 1_500_000_000) {
+            throw new Error('Cloud output exceeds the available disk budget (8 GB/job). Choose fewer files or a shorter duration.');
           }
-          settings.bitrate = target;
           if (attempt > 1) { await openRenderer(); await loadForRender(); }
-          log(settings.width + 'x' + settings.height + ' · ' + settings.fps + ' FPS · ' + settings.duration + ' s · target ' + (target / 1e6).toFixed(3) + ' Mbps');
+          log(settings.width + 'x' + settings.height + ' · ' + settings.fps + ' FPS · ' + settings.duration + ' s · ' +
+            (formatInfo.usesBitrate ? 'target ' + (target / 1e6).toFixed(3) + ' Mbps' : formatInfo.label));
           encodingAttempts++;
           const metrics = await encode(file.source, file.fileName, settings, path, meta);
-          const verified = inspect(path, settings, target);
+          const bytes = (await stat(path)).size;
+          if (bytes > 4_000_000_000 || totalBytes + bytes > 8_000_000_000) {
+            throw new Error('Rendered Alpha video exceeds the disk limit (4 GB/video, 8 GB/job). Reduce resolution or duration.');
+          }
+          const verified = inspect(path, settings, target, bytes);
           if (verified.verified) {
-            const bytes = (await stat(path)).size;
             totalBytes += bytes;
-            Object.assign(record, { status: 'completed', outputName, bytes, ...verified, targetBitrate: target, encodingAttempts,
+            Object.assign(record, { status: 'completed', outputName, bytes, ...verified, targetBitrate: formatInfo.usesBitrate ? target : null, encodingAttempts,
               recoveryAttempts: record.recoveries.length, pureDrawingSeconds: metrics.pureDrawingSeconds,
               pixelReadbackSeconds: metrics.pixelReadbackSeconds, compressionSeconds: metrics.compressionSeconds,
               frameTransferSeconds: metrics.frameTransferSeconds,
               elapsedSeconds: (performance.now() - started) / 1000, pipelineFPS: verified.frames / metrics.elapsedSeconds,
               canvasFPS: metrics.drawingSeconds > 0 ? metrics.frames / metrics.drawingSeconds : null, canvasRepair: metrics.canvasRepair,
               durationMode: settings.durationMode, drawnFrames: metrics.frames, heldFrames: metrics.holdFrames });
-            log('Completed · ' + outputName + ' · verified ' + (verified.videoBitrate / 1e6).toFixed(3) + ' Mbps · ' + record.pipelineFPS.toFixed(2) + ' pipeline FPS');
+            log('Completed · ' + outputName + ' · ' + (formatInfo.usesBitrate ? 'verified ' : formatInfo.tag + ' (' + verified.pixFmt + ') · ') +
+              (verified.videoBitrate / 1e6).toFixed(3) + ' Mbps · ' + record.pipelineFPS.toFixed(2) + ' pipeline FPS');
             return;
           }
           target = nextBitrate(settings.bitrateMode, file.bitrate, [target], true);

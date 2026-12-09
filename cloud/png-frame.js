@@ -13,19 +13,20 @@ function crc32(bytes, start, end) {
   return (crc ^ 0xffffffff) >>> 0;
 }
 
-export function encodePng(pixels, width, height, level = 1) {
+export function encodePng(pixels, width, height, level = 1, alpha = false) {
   if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 ||
       pixels.byteLength !== width * height * 4) throw new Error('Invalid PNG pixel dimensions.');
-  const stride = width * 3 + 1;
+  const channels = alpha ? 4 : 3;
+  const stride = width * channels + 1;
   const rows = new Uint8Array(stride * height);
   let pixel = 0, out = 0;
   for (let y = 0; y < height; y++) {
-    rows[out++] = 1; // PNG Sub filter; RGB is exact because the canvas is opaque.
+    rows[out++] = 1; // PNG Sub filter; RGB for opaque H.264, RGBA for Alpha formats.
     for (let x = 0; x < width; x++, pixel += 4) {
       const previous = x ? pixel - 4 : -1;
-      rows[out++] = pixels[pixel] - (x ? pixels[previous] : 0);
-      rows[out++] = pixels[pixel + 1] - (x ? pixels[previous + 1] : 0);
-      rows[out++] = pixels[pixel + 2] - (x ? pixels[previous + 2] : 0);
+      for (let c = 0; c < channels; c++) {
+        rows[out++] = pixels[pixel + c] - (x ? pixels[previous + c] : 0);
+      }
     }
   }
   const data = zlibSync(rows, { level, mem: 8 });
@@ -42,7 +43,7 @@ export function encodePng(pixels, width, height, level = 1) {
   };
   const header = new Uint8Array(13), dimensions = new DataView(header.buffer);
   dimensions.setUint32(0, width); dimensions.setUint32(4, height);
-  header[8] = 8; header[9] = 2; // 8-bit RGB; no transparency in video output.
+  header[8] = 8; header[9] = alpha ? 6 : 2; // 8-bit RGBA (6) for alpha or RGB (2) for opaque.
   chunk('IHDR', header); chunk('IDAT', data); chunk('IEND', new Uint8Array());
   return png.buffer;
 }

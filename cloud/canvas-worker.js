@@ -7,7 +7,7 @@ import { encodePng } from './png-frame.js';
 
 const repair = installCanvasAutoRepair();
 const paintFrame = createEndRegionPainter(paint);
-let animation, meta, canvas, fileName;
+let animation, meta, canvas, canvasAlpha = false, fileName;
 
 function restrictIO(source) {
   if (/\bimport\b\s*(?:\(|['"{*]|[A-Za-z_$])|\bexport\s+(?:\*|\{[^}]*\})\s*from\s*['"]|\b(?:eval|Function|importScripts)\s*\(/.test(source)) {
@@ -38,9 +38,12 @@ async function load(source, fileName, metadataDefaults) {
   return meta;
 }
 
-function paint(target, time) {
-  const ctx = target.getContext('2d', { alpha: false, willReadFrequently: true });
-  ctx.save(); ctx.resetTransform(); ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, target.width, target.height); ctx.restore();
+function paint(target, time, alpha = false) {
+  const ctx = target.getContext('2d', { alpha: Boolean(alpha), willReadFrequently: true });
+  ctx.save(); ctx.resetTransform();
+  if (alpha) ctx.clearRect(0, 0, target.width, target.height);
+  else { ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, target.width, target.height); }
+  ctx.restore();
   try {
     if (typeof animation.drawFrame === 'function') animation.drawFrame(target, time);
     else animation.render(ctx, time, target.width, target.height);
@@ -60,15 +63,19 @@ self.onmessage = async ({ data: { id, type, payload } }) => {
       meta.smartEnding = payload.plan;
       self.postMessage({ id, ok: true });
     } else if (type === 'frame') {
-      const { width, height, fps, frame, duration } = payload;
+      const { width, height, fps, frame, duration, alpha = false } = payload;
+      const wantAlpha = Boolean(alpha);
       if (![width, height, fps, frame].every(Number.isInteger) || width < 16 || height < 16 || width > 4096 || height > 4096 ||
           ![24, 25, 30, 50, 60].includes(fps) || frame < 0 || frame >= Math.round(duration * fps)) throw new Error('Invalid cloud frame settings.');
       stage = 'draw';
       const drawStarted = performance.now();
-      if (!canvas || canvas.width !== width || canvas.height !== height) canvas = new OffscreenCanvas(width, height);
-      const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: true });
+      if (!canvas || canvas.width !== width || canvas.height !== height || canvasAlpha !== wantAlpha) {
+        canvas = new OffscreenCanvas(width, height);
+        canvasAlpha = wantAlpha;
+      }
+      const ctx = canvas.getContext('2d', { alpha: wantAlpha, willReadFrequently: true });
       const { time, endingBaseTime } = animationFrame(frame / fps, meta, payload);
-      paintFrame(canvas, time, meta.endRegion ?? meta.smartEnding?.endRegion, endingBaseTime);
+      paintFrame(canvas, time, meta.endRegion ?? meta.smartEnding?.endRegion, endingBaseTime, wantAlpha);
       if (canvas.width !== width || canvas.height !== height) throw new Error('Animation changed the export canvas dimensions.');
       const drawMs = performance.now() - drawStarted;
       stage = 'pixel-readback';
@@ -78,7 +85,7 @@ self.onmessage = async ({ data: { id, type, payload } }) => {
       const readbackMs = performance.now() - readStarted;
       stage = 'png-compression';
       const compressionStarted = performance.now();
-      const buffer = encodePng(pixels, width, height);
+      const buffer = encodePng(pixels, width, height, 1, wantAlpha);
       self.postMessage({ id, ok: true, result: { buffer, drawMs,
         readbackMs, compressionMs: performance.now() - compressionStarted, canvasRepair: repair.report() } }, [buffer]);
     } else throw new Error('Unknown cloud frame command.');
