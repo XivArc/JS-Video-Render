@@ -1,3 +1,5 @@
+import { getExportFormat } from './render-settings.js';
+
 export const MAX_QUEUE_FILES = 10;
 
 const checkIcon = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m7.5 12 3 3 6-6"/></svg>';
@@ -94,9 +96,10 @@ export function createRenderQueue(panel, onPreview, onRepair, onRestore) {
 }
 
 export function outputFileName(sourceName, settings) {
+  const format = getExportFormat(settings.format);
   const stem = sourceName.replace(/\.js$/i, '').replace(/[^\w.-]+/g, '_').replace(/^\.+$/, '') || 'animation';
   const size = settings.width && settings.height ? settings.width + 'x' + settings.height : 'original';
-  return stem + '_' + size + '_' + settings.fps + 'fps.' + settings.format;
+  return stem + '_' + size + '_' + settings.fps + 'fps' + format.fileSuffix + '.' + format.extension;
 }
 
 export function uniqueOutputName(name, used) {

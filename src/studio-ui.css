@@ -30,6 +30,16 @@
 
 /* One viewport contains the canvas and its original playback controls. */
 .preview-viewport { min-width: 0; outline: none; }
+.stage.is-alpha canvas {
+  background-color: #1c1f29;
+  background-image:
+    linear-gradient(45deg, #2a2f3d 25%, transparent 25%),
+    linear-gradient(-45deg, #2a2f3d 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #2a2f3d 75%),
+    linear-gradient(-45deg, transparent 75%, #2a2f3d 75%);
+  background-size: 20px 20px;
+  background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+}
 .preview-viewport .playback input[type='range'] { width: 0; min-width: 24px; }
 .fullscreen-button { display: inline-flex; flex-shrink: 0; align-items: center; justify-content: center; gap: 7px; min-height: 33px; padding: 7px 9px; border: 1px solid #45364f; border-radius: 7px; color: #c9b1eb; background: #211b2b; font-size: 12px; }
 .fullscreen-button:hover { color: #f1e8ff; border-color: #9d76c7; background: #2b2238; }

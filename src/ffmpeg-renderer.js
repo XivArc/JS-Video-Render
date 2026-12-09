@@ -6,6 +6,7 @@ import { validateTargetBitrate, verifiedBitrate, nextBitrate, bitrateRangeText }
 import { animationFrame, animationFramePlan, shouldAnalyzeEnding } from './duration-settings.js';
 import { animationDefaults } from './animation-reader.js';
 import { probeEnding } from './ending-probe.js';
+import { EXPORT_FORMATS } from './render-settings.js';
 
 const MAX_OUTPUT_BYTES = 500_000_000;
 const MAX_WORKING_FILES_BYTES = 600_000_000;
@@ -25,8 +26,9 @@ export function makeFfmpegBridge(makeCanvasBridge, onEvent) {
     if (running) throw new Error('FFmpeg is already running.');
     running = true;
     const started = performance.now();
+    const formatInfo = Object.hasOwn(EXPORT_FORMATS, s.format) ? EXPORT_FORMATS[s.format] : null;
     const total = Math.round(s.duration * s.fps);
-    const estimate = s.bitrate * s.duration / 8;
+    const estimate = formatInfo?.usesBitrate ? s.bitrate * s.duration / 8 : 0;
     let inputBytes = 0;
     let encoding = false;
     let stageStarted = started;
@@ -34,14 +36,14 @@ export function makeFfmpegBridge(makeCanvasBridge, onEvent) {
     let canvasRepair;
     try {
       checkCancelled();
-      if (!['mp4', 'mov'].includes(s.format) || ![24, 25, 30, 50, 60].includes(s.fps) ||
+      if (!formatInfo || ![24, 25, 30, 50, 60].includes(s.fps) ||
           !Number.isInteger(s.width) || !Number.isInteger(s.height) || s.width < 16 || s.height < 16 ||
           s.width > 4096 || s.height > 4096 || s.width % 2 || s.height % 2 ||
-          !Number.isFinite(s.bitrate) || s.bitrate < 1_000_000 || s.bitrate > 200_000_000 ||
+          (formatInfo.usesBitrate && (!Number.isFinite(s.bitrate) || s.bitrate < 1_000_000 || s.bitrate > 200_000_000)) ||
           !Number.isFinite(s.duration) || s.duration <= 0 || total < 1) {
         throw new Error('Invalid FFmpeg export settings.');
       }
-      validateTargetBitrate(s.bitrate, s.bitrateMode);
+      if (formatInfo.usesBitrate) validateTargetBitrate(s.bitrate, s.bitrateMode);
       if (estimate > MAX_OUTPUT_BYTES || total > 30_000) {
         throw new Error('FFmpeg export is limited to approximately 500 MB or 30,000 frames. Reduce the duration or bitrate.');
       }
@@ -97,7 +99,7 @@ export function makeFfmpegBridge(makeCanvasBridge, onEvent) {
       for (let i = 0; i < drawFrames; i++) {
         checkCancelled();
         const result = await canvasBridge.call('png', {
-          width: s.width, height: s.height, ...animationFrame(i / s.fps, meta, s),
+          width: s.width, height: s.height, alpha: formatInfo.alpha, ...animationFrame(i / s.fps, meta, s),
         }, [], 60_000).catch(error => {
           if (error.name === 'AbortError') throw error;
           const failure = new Error('Frame ' + (i + 1) + ' / ' + drawFrames + ' · ' + error.message, { cause: error });
@@ -119,40 +121,64 @@ export function makeFfmpegBridge(makeCanvasBridge, onEvent) {
       canvasBridge.dispose();
       canvasBridge = null;
       checkCancelled();
-      const outputName = '/output.' + s.format;
+      const outputName = '/output.' + formatInfo.extension;
+      const maxAttempts = formatInfo.usesBitrate ? 3 : 1;
       let targetBitrate = s.bitrate;
-      for (let attempt = 0; attempt < 3; attempt++) {
+      for (let attempt = 0; attempt < maxAttempts; attempt++) {
         checkCancelled();
-        const attemptBytes = targetBitrate * s.duration / 8;
-        if (attemptBytes > MAX_OUTPUT_BYTES || attemptBytes + inputBytes > MAX_WORKING_FILES_BYTES) {
-          throw new Error('The video and frames exceed the memory limit. Reduce the duration or resolution.');
+        if (formatInfo.usesBitrate) {
+          const attemptBytes = targetBitrate * s.duration / 8;
+          if (attemptBytes > MAX_OUTPUT_BYTES || attemptBytes + inputBytes > MAX_WORKING_FILES_BYTES) {
+            throw new Error('The video and frames exceed the memory limit. Reduce the duration or resolution.');
+          }
         }
-        emit({ event: 'phase', phase: 'encoding', targetBitrate,
-          message: (attempt ? 'Retrying H.264 encoding: ' : 'Encoding H.264: ') +
-            bitrateRangeText(s.bitrateMode, targetBitrate) + '…' });
+        emit({ event: 'phase', phase: 'encoding', targetBitrate: formatInfo.usesBitrate ? targetBitrate : undefined,
+          message: formatInfo.usesBitrate ?
+            (attempt ? 'Retrying H.264 encoding: ' : 'Encoding H.264: ') + bitrateRangeText(s.bitrateMode, targetBitrate) + '…' :
+            'Encoding ' + formatInfo.label + '…' });
         stageStarted = performance.now();
         encoding = true;
-        const rate = String(targetBitrate);
-        // Filler is real H.264 stream data. VBR HRD is compatible with MP4.
-        const code = await ffmpeg.exec([
+        const baseInput = [
           '-hide_banner', '-y', '-framerate', String(s.fps), '-start_number', '0',
           '-i', '/frames/f%06d.png',
           ...(holdFrames ? ['-vf', 'tpad=stop_mode=clone:stop=' + holdFrames] : []),
           '-frames:v', String(total), '-an',
-          '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
-          '-b:v', rate, '-minrate', rate, '-maxrate', rate, '-bufsize', rate,
-          '-x264-params', 'nal-hrd=vbr:filler=1:vbv-init=1:force-cfr=1',
-          '-g', String(s.fps * 2), '-sc_threshold', '0', '-r', String(s.fps),
-          '-f', s.format, outputName,
-        ]);
+        ];
+        let codecArgs;
+        if (formatInfo.id === 'mov-prores4444') {
+          codecArgs = [
+            '-c:v', 'prores_ks', '-profile:v', '4444', '-vendor', 'apl0',
+            '-pix_fmt', 'yuva444p10le', '-alpha_bits', '16', '-r', String(s.fps),
+            '-movflags', '+faststart', '-f', 'mov', outputName,
+          ];
+        } else if (formatInfo.id === 'mov-png') {
+          codecArgs = [
+            '-c:v', 'png', '-pix_fmt', 'rgba', '-r', String(s.fps),
+            '-movflags', '+faststart', '-f', 'mov', outputName,
+          ];
+        } else {
+          // Filler is real H.264 stream data. VBR HRD is compatible with MP4.
+          const rate = String(targetBitrate);
+          codecArgs = [
+            '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
+            '-b:v', rate, '-minrate', rate, '-maxrate', rate, '-bufsize', rate,
+            '-x264-params', 'nal-hrd=vbr:filler=1:vbv-init=1:force-cfr=1',
+            '-g', String(s.fps * 2), '-sc_threshold', '0', '-r', String(s.fps),
+            '-f', formatInfo.muxer, outputName,
+          ];
+        }
+        const code = await ffmpeg.exec([...baseInput, ...codecArgs]);
         encoding = false;
         checkCancelled();
         if (code !== 0) {
-          throw new Error('FFmpeg encoding failed. Try a lower resolution or shorter duration. ' + logTail.slice(-3).join(' ').slice(-350));
+          throw new Error('FFmpeg encoding failed. Try a lower resolution, shorter duration, or GitHub Cloud. ' + logTail.slice(-3).join(' ').slice(-350));
         }
-        emit({ event: 'phase', phase: 'checking', message: 'Checking video duration, frames, and the selected bitrate range…' });
+        emit({ event: 'phase', phase: 'checking', message: formatInfo.usesBitrate ?
+          'Checking video duration, frames, and the selected bitrate range…' :
+          'Checking ' + formatInfo.label + ' duration, dimensions, and frames…' });
         const data = await ffmpeg.readFile(outputName);
         checkCancelled();
+        if (!data?.byteLength) throw new Error('FFmpeg produced an empty video file.');
         inspection = new Input({ formats: [MP4, QTFF], source: new BufferSource(data) });
         let duration, frames, videoBitrate;
         try {
@@ -165,24 +191,28 @@ export function makeFfmpegBridge(makeCanvasBridge, onEvent) {
           checkCancelled();
           duration = end - first;
           frames = stats.packetCount;
-          if (codec !== 'avc' || width !== s.width || height !== s.height || frames !== total ||
+          const expectedCodec = formatInfo.id === 'mp4' ? 'avc' : formatInfo.id === 'mov-prores4444' ? 'prores' : null;
+          const codecOk = expectedCodec ? codec === expectedCodec : true;
+          if (!codecOk || width !== s.width || height !== s.height || frames !== total ||
               Math.abs(stats.averagePacketRate - s.fps) > 0.01 ||
               !Number.isFinite(duration) || Math.abs(duration - total / s.fps) > 0.01 || Math.abs(first) > 0.01) {
-            throw new Error('Video validation failed: dimensions, frame rate, frame count, or duration do not match your settings.');
+            throw new Error('Video validation failed: codec, dimensions, frame rate, frame count, or duration do not match your settings.');
           }
-          videoBitrate = stats.averageBitrate;
+          videoBitrate = Number.isFinite(stats.averageBitrate) && stats.averageBitrate > 0 ?
+            stats.averageBitrate : Math.round(data.byteLength * 8 / Math.max(duration, 1 / s.fps));
         } finally {
           if (inspection) inspection.dispose();
           inspection = null;
         }
-        const bitrateMatches = Number.isFinite(videoBitrate) && Math.abs(videoBitrate / targetBitrate - 1) <= 0.05;
-        if (verifiedBitrate(videoBitrate, s.bitrateMode, targetBitrate)) {
+        if (!formatInfo.usesBitrate || verifiedBitrate(videoBitrate, s.bitrateMode, targetBitrate)) {
           return {
             buffer: data.buffer, bytes: data.byteLength,
-            mime: s.format === 'mov' ? 'video/quicktime' : 'video/mp4',
+            mime: formatInfo.mime, alpha: formatInfo.alpha, formatLabel: formatInfo.label,
             frames, duration, elapsed: (performance.now() - started) / 1000,
-            savedToDisk: false, engine: 'ffmpeg', videoBitrate, bitrateMatches: true, bitrateVerified: true,
-            targetBitrate, bitrateMode: s.bitrateMode, encodingAttempts: attempt + 1, canvasRepair,
+            savedToDisk: false, engine: 'ffmpeg', videoBitrate,
+            bitrateMatches: formatInfo.usesBitrate, bitrateVerified: formatInfo.usesBitrate,
+            targetBitrate: formatInfo.usesBitrate ? targetBitrate : null, bitrateMode: s.bitrateMode,
+            encodingAttempts: attempt + 1, canvasRepair,
           };
         }
         if (attempt === 2) {

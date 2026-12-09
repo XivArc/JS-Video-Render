@@ -51,7 +51,7 @@ draw.meta = { title: 'Quick Preview example', width: 1280, height: 720, fps: 30,
 module.exports = draw;
 `;
 
-export function makeQuickPreview({ makeBridge, onModeChange, onUse, readDefaults, readTiming }) {
+export function makeQuickPreview({ makeBridge, onModeChange, onUse, readDefaults, readTiming, readAlpha }) {
   const $ = id => document.getElementById(id);
   const editor = $('quick-code');
   const fullscreen = makePreviewFullscreen($('quick-viewport'), $('quick-fullscreen'));
@@ -131,13 +131,17 @@ export function makeQuickPreview({ makeBridge, onModeChange, onUse, readDefaults
     const { width, height } = dimensions;
     let drawn = false;
     try {
+      const alpha = Boolean(readAlpha?.());
+      $('quick-stage').classList.toggle('is-alpha', alpha);
       const sample = animationFrame(time, state.meta, t);
-      const result = await bridge.call('draw', { width, height, ...sample }, [], 10000);
+      const result = await bridge.call('draw', { width, height, alpha, ...sample }, [], 10000);
       if (!current(revision, bridge) || mySeekVersion !== state.seekVersion) { result.bitmap.close(); return false; }
       const canvas = $('quick-canvas');
       try {
         if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
-        canvas.getContext('2d').drawImage(result.bitmap, 0, 0);
+        const ctx = canvas.getContext('2d');
+        ctx.clearRect(0, 0, width, height);
+        ctx.drawImage(result.bitmap, 0, 0);
       } finally { result.bitmap.close(); }
       state.time = time;
       if (state.pendingTime === null) {
@@ -315,6 +319,10 @@ export function makeQuickPreview({ makeBridge, onModeChange, onUse, readDefaults
       $('quick-seek').value = nextTime;
       $('quick-time').textContent = nextTime.toFixed(2) + ' / ' + t.duration.toFixed(2) + ' s';
       void frame(nextTime);
+    },
+    formatChanged() {
+      $('quick-stage').classList.toggle('is-alpha', Boolean(readAlpha?.()));
+      if (state.active && state.ready && state.meta && !state.drawing) void frame(state.time);
     },
     setBlocked({ editing, using }) {
       const changed = state.editingBlocked !== editing;

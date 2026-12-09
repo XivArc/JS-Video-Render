@@ -5,7 +5,7 @@ import { makePreviewResolution } from './preview-resolution.js';
 import { BRAND_MARK_HTML, PRISM_ART_HTML, makePrismAnimation } from './prism-art.js';
 import { makeFfmpegBridge } from './ffmpeg-renderer.js';
 import { BITRATE_PROFILES, getBitrateProfile, randomBitrate, validateTargetBitrate, verifiedBitrate, nextBitrate, bitrateRangeText } from './bitrate-profiles.js';
-import { validateDimensions, exportDimensions } from './render-settings.js';
+import { EXPORT_FORMATS, getExportFormat, isAlphaFormat, validateDimensions, exportDimensions } from './render-settings.js';
 import { MAX_QUEUE_FILES, createRenderQueue, outputFileName, uniqueOutputName } from './render-queue.js';
 import { MAX_AI_SOURCE_BYTES, repairEndpoint, callRepairBackend, applyRepairEdits, validateAnimation } from './ai-repair.js';
 import { FIXED_DURATIONS, MAX_EXTRA_SECONDS, validExtraSeconds, durationSettings, animationFrame, selectedEnding, shouldAnalyzeEnding } from './duration-settings.js';
@@ -40,10 +40,10 @@ document.querySelector('#app').innerHTML = [
   '<div class="file-details"><span class="file-detail-icon" aria-hidden="true">JS</span><div><strong id="animation-title">Canvas 2D animation</strong><span id="metadata">Animation details will appear here.</span></div><span class="file-detail-label">SOURCE</span></div></div>',
   QUICK_PREVIEW_HTML,
   '</section>',
-  '<aside class="settings-panel" id="export-settings"><div class="panel-heading"><div class="panel-title"><span class="section-number">02</span><h2>Export settings</h2></div><span class="step-chip">H.264</span></div>',
+  '<aside class="settings-panel" id="export-settings"><div class="panel-heading"><div class="panel-title"><span class="section-number">02</span><h2>Export settings</h2></div><span id="format-chip" class="step-chip">H.264</span></div>',
   '<label class="upload-zone" id="upload-zone"><span class="upload-icon">' + uploadIcon + '</span><strong id="file-label">Drop JavaScript files here</strong><span>or click to browse · Up to 10 .js files · 5 MB each</span><input id="file" type="file" accept=".js,text/javascript,application/javascript" multiple aria-label="Choose up to 10 JavaScript animation files"></label>',
   '<p id="canvas-repair-note" class="field-note">Canvas auto-repair is on. Coordinate arrays and point objects are unpacked automatically.</p>',
-  '<form id="settings"><label>Render location<select id="render-location"><option value="cloud" selected>GitHub Cloud · Actions</option><option value="browser">This device · browser</option></select></label><label>Render engine<select id="engine"><option value="ffmpeg">FFmpeg · verified bitrate</option></select></label><p id="engine-note" class="field-note"></p><div class="field-row"><label>Format<select id="format"><option value="mp4">MP4 · H.264</option><option value="mov">MOV · H.264</option></select></label><label>Frame rate<select id="fps"><option value="30">30 FPS</option><option value="60">60 FPS</option><option value="24">24 FPS</option><option value="25">25 FPS</option><option value="50">50 FPS</option></select></label></div>',
+  '<form id="settings"><label>Render location<select id="render-location"><option value="cloud" selected>GitHub Cloud · Actions</option><option value="browser">This device · browser</option></select></label><label>Render engine<select id="engine"><option value="ffmpeg">FFmpeg · verified bitrate</option></select></label><p id="engine-note" class="field-note"></p><div class="field-row"><label>Format<select id="format"><option value="mp4">MP4 · H.264</option><option value="mov-prores4444">MOV · Apple ProRes 4444 (Alpha)</option><option value="mov-png">MOV · QuickTime PNG (Alpha)</option></select></label><label>Frame rate<select id="fps"><option value="30">30 FPS</option><option value="60">60 FPS</option><option value="24">24 FPS</option><option value="25">25 FPS</option><option value="50">50 FPS</option></select></label></div>',
   '<label>Resolution<select id="resolution"><option value="3840x2160">4K · 3840 × 2160</option><option value="2560x1440">2K · 2560 × 1440</option><option value="1920x1080" selected>FHD · 1920 × 1080</option><option value="1280x720">HD · 1280 × 720</option><option value="native">Original resolution · per file</option><option value="custom">Custom resolution</option></select></label>',
   '<div id="custom-resolution" class="field-row" hidden><label>Width<input id="custom-width" type="number" min="16" max="4096" step="2" value="1920" aria-label="Custom width in pixels"></label><label>Height<input id="custom-height" type="number" min="16" max="4096" step="2" value="1080" aria-label="Custom height in pixels"></label></div><p class="field-note">Resolution and bitrate are independent.</p>',
   '<label>Duration mode<select id="duration-mode" aria-describedby="duration-note"><option value="fit">Fit to Duration</option><option value="extend">Extend Timeline</option></select></label>',
@@ -84,6 +84,7 @@ const fileResolution = makePreviewResolution($('preview'), () => {
 const queue = createRenderQueue($('render-queue'), job => loadPreview(job), repairJob, restoreOriginal);
 let quickPreview;
 const isCloud = () => $('render-location').value === 'cloud';
+const currentFormat = () => getExportFormat($('format').value);
 const cloudControls = makeCloudControls({
   onChange: updateControls,
   onRun: showCloudStatus,
@@ -166,6 +167,10 @@ function updateControls() {
   $('duration').disabled = blocked || extended;
   $('extra-seconds').disabled = blocked || !extended;
   $('ending-behavior').disabled = blocked || !extended;
+  const usesBitrate = currentFormat().usesBitrate;
+  $('bitrate-mode').disabled = blocked || !usesBitrate;
+  $('bitrate').disabled = blocked || !usesBitrate;
+  $('random-bitrate').disabled = blocked || !usesBitrate;
   $('save-mode').disabled = blocked || isCloud();
   $('render').disabled = blocked || quickPreview?.active || !state.jobs.length || (!isCloud() && !browserReady) ||
     (extended && !validExtraSeconds($('extra-seconds').valueAsNumber));
@@ -187,14 +192,15 @@ function durationPreferences() {
 }
 
 function exportPreferences() {
+  const formatInfo = currentFormat();
   const preferences = {
-    format: $('format').value, ...resolutionPreferences(), fps: Number($('fps').value),
+    format: formatInfo.id, ...resolutionPreferences(), fps: Number($('fps').value),
     ...durationPreferences(), engine: $('engine').value, bitrateMode: $('bitrate-mode').value,
     bitrate: Math.round(Number($('bitrate').value) * 1_000_000), saveMode: $('save-mode').value,
   };
   if (preferences.resolution !== 'native') validateDimensions(preferences.width, preferences.height);
-  validateTargetBitrate(preferences.bitrate, preferences.bitrateMode);
-  if (preferences.engine !== 'ffmpeg') throw new Error('Use FFmpeg for verified bitrate.');
+  if (formatInfo.usesBitrate) validateTargetBitrate(preferences.bitrate, preferences.bitrateMode);
+  if (preferences.engine !== 'ffmpeg') throw new Error('Use FFmpeg for export.');
   return preferences;
 }
 
@@ -236,6 +242,11 @@ function durationText(seconds) {
 }
 
 function updateEstimate() {
+  const formatInfo = currentFormat();
+  if (!formatInfo.usesBitrate) {
+    $('estimate').textContent = formatInfo.id === 'mov-prores4444' ? 'Auto · ProRes 4444' : 'Auto · Lossless PNG';
+    return;
+  }
   if (!state.meta) { $('estimate').textContent = '—'; return; }
   try { const s = settings(); $('estimate').textContent = '≈ ' + sizeText(s.bitrate * s.duration / 8); }
   catch { $('estimate').textContent = '—'; }
@@ -250,17 +261,22 @@ function randomizeBitrate() {
 }
 
 function updateBitrateMode() {
+  const formatInfo = currentFormat();
   const manual = $('bitrate-mode').value === 'manual';
   const profile = manual ? null : getBitrateProfile($('bitrate-mode').value);
   $('engine').value = 'ffmpeg';
   $('bitrate').readOnly = !manual;
   $('bitrate').min = manual ? 1 : profile.minMbps;
   $('bitrate').max = manual ? 200 : profile.maxMbps;
-  $('random-bitrate').hidden = manual;
-  $('bitrate-mode-note').textContent = manual ?
+  $('random-bitrate').hidden = manual || !formatInfo.usesBitrate;
+  $('bitrate-mode-note').textContent = !formatInfo.usesBitrate ?
+    (formatInfo.id === 'mov-prores4444' ?
+      'Apple ProRes 4444 sets bitrate automatically from its 10-bit alpha profile (yuva444p10le). Ideal for microstock.' :
+      'QuickTime PNG uses lossless RGBA compression automatically (no H.264 target bitrate). Crisp edges for flat 2D & icons.') :
+    manual ?
     'Enter 1–200 Mbps. Every file uses this target; measured video bitrate is checked within ±5%.' :
     'New random target for each file within ' + profile.minMbps + '–' + profile.maxMbps + ' Mbps. Works with any selected resolution.';
-  if (!manual) randomizeBitrate();
+  if (!manual && formatInfo.usesBitrate) randomizeBitrate();
   updateEngineNotes();
 }
 
@@ -377,21 +393,25 @@ async function draw(time) {
   const { width, height } = dimensions;
   let drawn = false;
   try {
+    const alpha = currentFormat().alpha;
+    $('stage').classList.toggle('is-alpha', alpha);
     const frame = animationFrame(time, state.meta, timing);
     const sourceTime = frame.time;
     const previous = state.previewFrame;
     const { loop, region } = selectedEnding(state.meta, timing);
     const reuse = timing.durationMode === 'extend' && !loop && !region && previous?.bridge === bridge &&
-      previous.width === width && previous.height === height && previous.sourceTime === sourceTime;
+      previous.width === width && previous.height === height && previous.sourceTime === sourceTime && previous.alpha === alpha;
     if (!reuse) {
-      const { bitmap, canvasRepair } = await bridge.call('draw', { width, height, ...frame }, [], 10000);
+      const { bitmap, canvasRepair } = await bridge.call('draw', { width, height, alpha, ...frame }, [], 10000);
       if (bridge !== state.preview || mySeekVersion !== state.seekVersion) { bitmap.close(); return; }
       const canvas = $('preview');
       try {
         if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
-        canvas.getContext('2d').drawImage(bitmap, 0, 0);
+        const ctx = canvas.getContext('2d');
+        ctx.clearRect(0, 0, width, height);
+        ctx.drawImage(bitmap, 0, 0);
       } finally { bitmap.close(); }
-      state.previewFrame = { bridge, width, height, sourceTime };
+      state.previewFrame = { bridge, width, height, sourceTime, alpha };
       $('canvas-repair-note').textContent = canvasRepair?.repairedCalls ? repairText(canvasRepair) :
         'Canvas auto-repair is on. Coordinate arrays and point objects are unpacked automatically.';
     }
@@ -449,6 +469,7 @@ quickPreview = makeQuickPreview({
   makeBridge: () => makeBridge(undefined, true),
   readDefaults: readAnimationDefaults,
   readTiming: previewTimingFor,
+  readAlpha: () => currentFormat().alpha,
   onModeChange: active => {
     if (active) void fileFullscreen.exit();
     pause(); $('source-badge').hidden = active;
@@ -748,17 +769,26 @@ $('seek').addEventListener('change', seekFile);
 function updateEngineNotes() {
   const cloud = isCloud();
   const batch = state.jobs.length > 1;
+  const formatInfo = currentFormat();
+  $('format-chip').textContent = formatInfo.tag;
   const diskOption = $('save-mode').querySelector('[value="disk"]');
   diskOption.textContent = batch ? 'Save all videos to a folder' : 'Choose a save location';
   diskOption.disabled = batch ? !directoryAvailable : !diskAvailable;
   if (cloud) $('save-mode').value = 'download';
   if (diskOption.disabled && $('save-mode').value === 'disk') $('save-mode').value = 'download';
   $('save-mode').querySelector('[value="download"]').textContent = cloud ? 'GitHub Artifacts · 3 days' : batch ? 'Download each completed video' : 'Download when complete';
-  $('engine').querySelector('[value="ffmpeg"]').textContent = cloud ? 'FFmpeg native · verified bitrate' : 'FFmpeg · verified bitrate';
+  $('engine').querySelector('[value="ffmpeg"]').textContent = !formatInfo.usesBitrate ?
+    (cloud ? 'FFmpeg native · ' + formatInfo.tag + ' (Alpha)' : 'FFmpeg · ' + formatInfo.tag + ' (Alpha)') :
+    (cloud ? 'FFmpeg native · verified bitrate' : 'FFmpeg · verified bitrate');
   $('engine-note').textContent = cloud ? 'Click Render to upload your animations and start GitHub Actions automatically. Cloud status and completed videos appear below.' :
-    'The video bitrate is verified against your chosen bitrate setting before saving.';
-  $('bitrate-note').textContent = 'H.264 filler maintains the target bitrate when needed. It increases file size without adding visual detail.';
-  $('storage-note').textContent = cloud ? 'Results stay in GitHub Artifacts for 3 days. Download them after completion. Cloud disk limits: 2 GB per video and 8 GB per job, subject to available runner disk space.' : batch ?
+    formatInfo.usesBitrate ? 'The video bitrate is verified against your chosen bitrate setting before saving.' :
+    'Exports straight Alpha transparency (' + formatInfo.tag + '). Animations without a solid background fill will keep transparent pixels.';
+  $('bitrate-note').textContent = formatInfo.usesBitrate ?
+    'H.264 filler maintains the target bitrate when needed. It increases file size without adding visual detail.' :
+    'Transparent areas preview over a checkerboard. Make sure your animation does not paint an opaque background if you want transparency.';
+  $('storage-note').textContent = cloud ?
+    (formatInfo.alpha ? 'Results stay in GitHub Artifacts for 3 days. Download them after completion. Cloud disk limits: up to 4 GB per Alpha video and 8 GB per job.' :
+      'Results stay in GitHub Artifacts for 3 days. Download them after completion. Cloud disk limits: 2 GB per video and 8 GB per job, subject to available runner disk space.') : batch ?
     'Download each result from its row, or choose one folder when supported. Encoding uses memory; each output is limited to approximately 500 MB.' :
     'Encoding uses memory even when choosing a save location. Output is limited to approximately 500 MB.';
   $('cloud-panel').hidden = !cloud;
@@ -771,6 +801,12 @@ function updateEngineNotes() {
 }
 $('settings').addEventListener('input', updateEstimate);
 $('engine').addEventListener('change', updateEngineNotes);
+$('format').addEventListener('change', () => {
+  updateBitrateMode();
+  $('stage').classList.toggle('is-alpha', currentFormat().alpha);
+  quickPreview?.formatChanged();
+  if (state.preview && state.meta && !state.drawing) { state.previewFrame = null; void draw(state.time); }
+});
 $('bitrate-mode').addEventListener('change', () => updateBitrateMode());
 $('resolution').addEventListener('change', updateResolutionMode);
 for (const [id, event] of [['duration-mode', 'change'], ['extra-seconds', 'input'], ['ending-behavior', 'change']]) {
@@ -896,7 +932,11 @@ function onProgress(data, job) {
 }
 
 function encodingDetails(s, target = s.bitrate) {
+  const formatInfo = getExportFormat(s.format);
   const dimensions = s.resolution === 'native' ? 'original size per file' : s.width + ' × ' + s.height;
+  if (!formatInfo.usesBitrate) {
+    return formatInfo.summary + ' · ' + dimensions + ' · ' + s.fps + ' FPS';
+  }
   return 'FFmpeg / x264 · ' + bitrateRangeText(s.bitrateMode, target) +
     ' · target ' + (target / 1_000_000).toFixed(3) + ' Mbps · ' + dimensions + ' · ' + s.fps + ' FPS';
 }
@@ -965,10 +1005,11 @@ async function renderJob(job, preferences, bitrate, directory, diskNames) {
   try {
     const source = await prepareJob(job, preferences);
     const s = settingsFor(job.meta, preferences, bitrate);
+    const formatInfo = getExportFormat(s.format);
     state.activeSettings = s;
     state.lastRenderBitrate = bitrate;
     $('encoding-details').textContent = encodingDetails(s);
-    if (s.bitrate * s.duration / 8 > 500_000_000) {
+    if (formatInfo.usesBitrate && s.bitrate * s.duration / 8 > 500_000_000) {
       throw new Error('The estimated FFmpeg output exceeds 500 MB. Reduce the duration or bitrate.');
     }
     checkCancelled();
@@ -976,18 +1017,20 @@ async function renderJob(job, preferences, bitrate, directory, diskNames) {
       if (state.exporting === exporter) onProgress(data, job);
     });
     state.exporting = exporter;
-    renderStatus('Rendering ' + s.format.toUpperCase() + '…', job);
+    renderStatus('Rendering ' + formatInfo.tag + '…', job);
     setMessage(job.file.name + ' · ' + s.width + ' × ' + s.height + ' · ' + s.fps + ' FPS · ' +
       s.duration + ' seconds. Rendering runs on this device.');
     const result = await exporter.call('export', { source, fileName: job.file.name, settings: s,
       metadataDefaults: job.meta });
     checkCancelled();
-    if (result.engine !== 'ffmpeg' || !result.bitrateVerified || !verifiedBitrate(result.videoBitrate, s.bitrateMode, result.targetBitrate)) {
+    if (result.engine !== 'ffmpeg' || (formatInfo.usesBitrate && (!result.bitrateVerified || !verifiedBitrate(result.videoBitrate, s.bitrateMode, result.targetBitrate)))) {
       throw new Error('The video bitrate did not pass the selected bitrate setting. No output file was saved.');
     }
-    $('bitrate').value = (result.targetBitrate / 1_000_000).toFixed(3);
-    state.lastRenderBitrate = result.targetBitrate;
-    $('encoding-details').textContent = encodingDetails(s, result.targetBitrate);
+    if (formatInfo.usesBitrate && Number.isFinite(result.targetBitrate)) {
+      $('bitrate').value = (result.targetBitrate / 1_000_000).toFixed(3);
+      state.lastRenderBitrate = result.targetBitrate;
+    }
+    $('encoding-details').textContent = encodingDetails(s, result.targetBitrate ?? s.bitrate);
     if (directory) {
       const output = await folderOutput(directory, job.outputName, diskNames);
       job.outputName = output.name;
@@ -1008,8 +1051,10 @@ async function renderJob(job, preferences, bitrate, directory, diskNames) {
     updateRepairDetails(result.canvasRepair);
     const bitrateText = 'video bitrate ≈ ' + (result.videoBitrate / 1_000_000).toFixed(3) + ' Mbps';
     job.status = 'completed';
-    job.detail = sizeText(result.bytes) + ' · ' + result.duration + ' s · ' + result.frames + ' frames · ' + bitrateText +
-      ' · verified ' + bitrateRangeText(s.bitrateMode, result.targetBitrate) + ' · target ' + (result.targetBitrate / 1_000_000).toFixed(3) + ' Mbps' +
+    job.detail = sizeText(result.bytes) + ' · ' + result.duration + ' s · ' + result.frames + ' frames · ' +
+      (formatInfo.usesBitrate ?
+        bitrateText + ' · verified ' + bitrateRangeText(s.bitrateMode, result.targetBitrate) + ' · target ' + (result.targetBitrate / 1_000_000).toFixed(3) + ' Mbps' :
+        formatInfo.label + ' · ' + bitrateText) +
       (result.savedToDisk ? ' · Saved as ' + job.outputName : '');
     // Keep output statistics and a Blob URL, without retaining a second copy of the video buffer.
     job.result = { bytes: result.bytes, duration: result.duration, frames: result.frames,
@@ -1020,7 +1065,9 @@ async function renderJob(job, preferences, bitrate, directory, diskNames) {
     $('frame-stat').textContent = result.frames + ' frames · ' + result.duration + ' seconds';
     $('speed-stat').textContent = 'Completed in ' + durationText(result.elapsed);
     $('eta-stat').textContent = sizeText(result.bytes);
-    setMessage(job.outputName + ' · ' + bitrateText + '. Verified: ' + bitrateRangeText(s.bitrateMode, result.targetBitrate) +
+    setMessage(job.outputName + ' · ' + (formatInfo.usesBitrate ?
+      bitrateText + '. Verified: ' + bitrateRangeText(s.bitrateMode, result.targetBitrate) :
+      formatInfo.label + ' · ' + bitrateText) +
       '. ' + (result.savedToDisk ? 'Saved to your chosen location.' : 'Download your video below.'));
     if (state.jobs.length === 1 && job.downloadUrl) {
       $('download').href = job.downloadUrl;
@@ -1079,10 +1126,11 @@ $('settings').addEventListener('submit', async (event) => {
         directory = await showDirectoryPicker({ mode: 'readwrite' });
         checkCancelled();
       } else {
+        const formatInfo = getExportFormat(preferences.format);
         const handle = await showSaveFilePicker({
           suggestedName: state.jobs[0].outputName,
-          types: [{ description: preferences.format.toUpperCase() + ' video',
-            accept: { [preferences.format === 'mov' ? 'video/quicktime' : 'video/mp4']: ['.' + preferences.format] } }],
+          types: [{ description: formatInfo.label,
+            accept: { [formatInfo.mime]: ['.' + formatInfo.extension] } }],
         });
         checkCancelled();
         state.fileStream = await handle.createWritable();

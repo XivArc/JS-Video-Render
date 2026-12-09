@@ -6,6 +6,7 @@ import { analyzeEnding } from './ending-analysis.js';
 let animation;
 let metadata;
 let previewCanvas;
+let previewAlpha = false;
 const canvasRepair = installCanvasAutoRepair();
 const paintFrame = createEndRegionPainter(paint);
 
@@ -50,13 +51,17 @@ function restrictAnimationIO(source, context = 'AI repair') {
   }
 }
 
-function paint(canvas, time) {
+function paint(canvas, time, alpha = false) {
   if (!animation) throw new Error('Load an animation file first.');
-  const ctx = canvas.getContext('2d', { alpha: false });
+  const ctx = canvas.getContext('2d', { alpha: Boolean(alpha) });
   ctx.save();
   ctx.setTransform(1, 0, 0, 1, 0, 0);
-  ctx.fillStyle = '#ffffff';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (alpha) {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+  } else {
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+  }
   ctx.restore();
   try {
     if (typeof animation.drawFrame === 'function') animation.drawFrame(canvas, time);
@@ -79,24 +84,28 @@ self.onmessage = async ({ data }) => {
       metadata.smartEnding = payload.plan;
       self.postMessage({ id, ok: true });
     } else if (type === 'draw') {
-      const { width, height, time, endingBaseTime } = payload;
-      if (!previewCanvas || previewCanvas.width !== width || previewCanvas.height !== height) {
+      const { width, height, time, endingBaseTime, alpha = false } = payload;
+      const wantAlpha = Boolean(alpha);
+      if (!previewCanvas || previewCanvas.width !== width || previewCanvas.height !== height || previewAlpha !== wantAlpha) {
         previewCanvas = new OffscreenCanvas(width, height);
+        previewAlpha = wantAlpha;
       }
-      paintFrame(previewCanvas, Math.min(metadata.duration, Math.max(0, time)), metadata.endRegion ?? metadata.smartEnding?.endRegion, endingBaseTime);
+      paintFrame(previewCanvas, Math.min(metadata.duration, Math.max(0, time)), metadata.endRegion ?? metadata.smartEnding?.endRegion, endingBaseTime, wantAlpha);
       // Keep the held canvas pixels for the next region frame.
       const bitmap = endingBaseTime === undefined ? previewCanvas.transferToImageBitmap() : await createImageBitmap(previewCanvas);
       self.postMessage({ id, ok: true, result: { bitmap, time, canvasRepair: canvasRepair.report() } }, [bitmap]);
     } else if (type === 'png') {
-      const { width, height, time, endingBaseTime } = payload;
+      const { width, height, time, endingBaseTime, alpha = false } = payload;
+      const wantAlpha = Boolean(alpha);
       if (!Number.isInteger(width) || !Number.isInteger(height) || width < 16 || height < 16 ||
           width > 4096 || height > 4096 || !Number.isFinite(time) || time < 0 || time > metadata.duration) {
         throw new Error('Invalid frame dimensions or time.');
       }
-      if (!previewCanvas || previewCanvas.width !== width || previewCanvas.height !== height) {
+      if (!previewCanvas || previewCanvas.width !== width || previewCanvas.height !== height || previewAlpha !== wantAlpha) {
         previewCanvas = new OffscreenCanvas(width, height);
+        previewAlpha = wantAlpha;
       }
-      paintFrame(previewCanvas, time, metadata.endRegion ?? metadata.smartEnding?.endRegion, endingBaseTime);
+      paintFrame(previewCanvas, time, metadata.endRegion ?? metadata.smartEnding?.endRegion, endingBaseTime, wantAlpha);
       const blob = await previewCanvas.convertToBlob({ type: 'image/png' });
       const buffer = await blob.arrayBuffer();
       self.postMessage({ id, ok: true, result: { buffer, canvasRepair: canvasRepair.report() } }, [buffer]);

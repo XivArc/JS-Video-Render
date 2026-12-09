@@ -19,20 +19,20 @@ export async function knownEndRegion(source) {
 
 export function createEndRegionPainter(draw) {
   let held;
-  return (canvas, time, endRegion, endingBaseTime) => {
+  return (canvas, time, endRegion, endingBaseTime, alpha = false) => {
     if (endingBaseTime === undefined) {
       held = undefined;
-      draw(canvas, time);
+      draw(canvas, time, alpha);
       return;
     }
     if (!endRegion || !Number.isFinite(endingBaseTime) || endingBaseTime < 0 || endingBaseTime >= endRegion.end) {
       throw new Error('Invalid held frame for the ending region.');
     }
     const { width, height } = canvas;
-    if (held?.canvas !== canvas || held.width !== width || held.height !== height || held.time !== endingBaseTime) {
-      draw(canvas, endingBaseTime);
+    if (held?.canvas !== canvas || held.width !== width || held.height !== height || held.time !== endingBaseTime || held.alpha !== alpha) {
+      draw(canvas, endingBaseTime, alpha);
     }
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { alpha: Boolean(alpha) });
     held = undefined;
     ctx.save();
     try {
@@ -55,8 +55,8 @@ export function createEndRegionPainter(draw) {
       }
       ctx.clip();
       ctx.beginPath();
-      draw(canvas, time);
+      draw(canvas, time, alpha);
     } finally { ctx.restore(); }
-    held = { canvas, width, height, time: endingBaseTime };
+    held = { canvas, width, height, time: endingBaseTime, alpha };
   };
 }
