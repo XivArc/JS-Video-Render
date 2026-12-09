@@ -108,5 +108,12 @@ test('cloud jobs preserve extension settings and still accept older duration cho
   for (const invalid of [undefined, 0, -1, 1.5, 61, '10']) {
     assert.throws(() => validateCloudJob(withChoice('extend', invalid)), /whole seconds/);
   }
+  for (const alphaFormat of ['mov-prores4444', 'mov-png']) {
+    const alphaJob = validateCloudJob({ version: 1, id: 'cloud-alpha-test',
+      settings: { format: alphaFormat, fps: 60, durationChoice: 'full', resolution: 'fixed', width: 128, height: 72 },
+      files: [{ fileName: 'icon.js', source: 'function draw() {}' }] });
+    assert.equal(alphaJob.settings.format, alphaFormat);
+  }
+  assert.throws(() => validateCloudJob({ ...base, settings: { ...base.settings, format: 'mov', durationChoice: 'full' } }), /supported format/);
   assert.throws(() => durationFramePlan(25, { ...timing(25, 'extend', 60, 10), duration: 34 }), /original duration/);
 });
