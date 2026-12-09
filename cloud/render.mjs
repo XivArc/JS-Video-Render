@@ -8,7 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { chromium } from 'playwright';
 import { validateCloudJob, MAX_CLOUD_JOB_BYTES } from '../src/cloud-job.js';
 import { nextBitrate, verifiedBitrate } from '../src/bitrate-profiles.js';
-import { exportDimensions, getExportFormat } from '../src/render-settings.js';
+import { exportDimensions, getExportFormat, proresBitsPerMb } from '../src/render-settings.js';
 import { animationFramePlan, durationSettings, shouldAnalyzeEnding } from '../src/duration-settings.js';
 import { animationDefaults } from '../src/animation-reader.js';
 import { outputFileName, uniqueOutputName } from '../src/render-queue.js';
@@ -95,8 +95,10 @@ async function encode(source, fileName, settings, path, meta) {
     '-frames:v', String(total), '-an'];
   let codecArgs;
   if (formatInfo.id === 'mov-prores4444') {
+    const bitsPerMb = proresBitsPerMb(settings);
     codecArgs = [
       '-c:v', 'prores_ks', '-threads', String(threads), '-profile:v', '4444', '-vendor', 'apl0',
+      ...(bitsPerMb ? ['-bits_per_mb', String(bitsPerMb)] : []),
       '-pix_fmt', 'yuva444p10le', '-alpha_bits', '16', '-r', String(settings.fps),
       '-metadata', 'title=' + meta.title, '-movflags', '+faststart',
       '-progress', 'pipe:3', '-stats_period', '1', '-f', 'mov', path,
@@ -253,6 +255,7 @@ async function renderFile(file, job, index, used) {
           } else if (totalBytes >= 8_000_000_000 || disk.bavail * disk.bsize < 1_500_000_000) {
             throw new Error('Cloud output exceeds the available disk budget (8 GB/job). Choose fewer files or a shorter duration.');
           }
+          if (Number.isFinite(target) && target > 0) settings.bitrate = target;
           if (attempt > 1) { await openRenderer(); await loadForRender(); }
           log(settings.width + 'x' + settings.height + ' · ' + settings.fps + ' FPS · ' + settings.duration + ' s · ' +
             (formatInfo.usesBitrate ? 'target ' + (target / 1e6).toFixed(3) + ' Mbps' : formatInfo.label));
